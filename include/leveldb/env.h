@@ -244,6 +244,13 @@ class LEVELDB_EXPORT RandomAccessFile {
   virtual Status Read(uint64_t offset, size_t n, Slice* result,
                       char* scratch) const = 0;
 
+  // Hint that the "n" bytes starting at "offset" are about to be read, so
+  // that the implementation can fetch exactly those. Does not change what
+  // Read() returns.
+  //
+  // Safe for concurrent use by multiple threads.
+  virtual void Prefetch(uint64_t /*offset*/, size_t /*n*/) const {}
+
   // Get a name for the file, only for error reporting
   virtual std::string GetName() const = 0;
 };

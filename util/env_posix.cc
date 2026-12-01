@@ -12,6 +12,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
@@ -242,6 +243,22 @@ class PosixMmapReadableFile final : public RandomAccessFile {
     *result = Slice(mmap_base_ + offset, n);
     return Status::OK();
   }
+
+#if defined(__linux__)
+  void Prefetch(uint64_t offset, size_t n) const override {
+    if (offset >= length_) {
+      return;
+    }
+    static const size_t page_size =
+        static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+    const size_t off = static_cast<size_t>(offset);
+    const size_t start = off - off % page_size;
+    const size_t end = off + std::min(n, length_ - off);
+    // The kernel reads these pages and nothing around them. The page fault
+    // that follows finds them in the page cache, so it reads nothing more.
+    ::posix_madvise(mmap_base_ + start, end - start, POSIX_MADV_WILLNEED);
+  }
+#endif
 
   virtual std::string GetName() const override { return filename_; }
 
