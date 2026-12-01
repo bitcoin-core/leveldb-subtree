@@ -223,10 +223,19 @@ Status Table::InternalGet(const ReadOptions& options, const Slice& k, void* arg,
     Slice handle_value = iiter->value();
     FilterBlockReader* filter = rep_->filter;
     BlockHandle handle;
-    if (filter != nullptr && handle.DecodeFrom(&handle_value).ok() &&
+    const bool decoded = handle.DecodeFrom(&handle_value).ok();
+    if (decoded && filter != nullptr &&
         !filter->KeyMayMatch(handle.offset(), k)) {
       // Not found
     } else {
+      if (decoded) {
+        // A lookup needs this block only, but a page fault on a mapped table
+        // reads the device's whole readahead window. Iterators do not
+        // prefetch, so scans keep that readahead.
+        rep_->file->Prefetch(
+            handle.offset(),
+            static_cast<size_t>(handle.size()) + kBlockTrailerSize);
+      }
       Iterator* block_iter = BlockReader(this, options, iiter->value());
       block_iter->Seek(k);
       if (block_iter->Valid()) {

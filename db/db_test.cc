@@ -119,6 +119,7 @@ class SpecialEnv : public EnvWrapper {
 
   bool count_random_reads_;
   AtomicCounter random_read_counter_;
+  AtomicCounter prefetch_counter_;
 
   explicit SpecialEnv(Env* base)
       : EnvWrapper(base),
@@ -208,22 +209,30 @@ class SpecialEnv : public EnvWrapper {
      private:
       RandomAccessFile* target_;
       AtomicCounter* counter_;
+      AtomicCounter* prefetch_counter_;
 
      public:
-      CountingFile(RandomAccessFile* target, AtomicCounter* counter)
-          : target_(target), counter_(counter) {}
+      CountingFile(RandomAccessFile* target, AtomicCounter* counter,
+                   AtomicCounter* prefetch_counter)
+          : target_(target),
+            counter_(counter),
+            prefetch_counter_(prefetch_counter) {}
       ~CountingFile() override { delete target_; }
       Status Read(uint64_t offset, size_t n, Slice* result,
                   char* scratch) const override {
         counter_->Increment();
         return target_->Read(offset, n, result, scratch);
       }
+      void Prefetch(uint64_t offset, size_t n) const override {
+        prefetch_counter_->Increment();
+        target_->Prefetch(offset, n);
+      }
       std::string GetName() const override { return ""; }
     };
 
     Status s = target()->NewRandomAccessFile(f, r);
     if (s.ok() && count_random_reads_) {
-      *r = new CountingFile(*r, &random_read_counter_);
+      *r = new CountingFile(*r, &random_read_counter_, &prefetch_counter_);
     }
     return s;
   }
@@ -1871,6 +1880,42 @@ TEST(DBTest, FilesDeletedAfterCompaction) {
     Compact("a", "z");
   }
   ASSERT_EQ(CountFiles(), num_files);
+}
+
+TEST(DBTest, GetPrefetchesDataBlock) {
+  env_->count_random_reads_ = true;
+  Options options = CurrentOptions();
+  options.env = env_;
+  options.block_cache = NewLRUCache(0);  // Prevent cache hits
+  Reopen(&options);
+
+  const int N = 1000;
+  for (int i = 0; i < N; i++) {
+    ASSERT_OK(Put(Key(i), Key(i)));
+  }
+  Compact("a", "z");
+  ASSERT_EQ(Key(0), Get(Key(0)));  // Open the table
+
+  env_->random_read_counter_.Reset();
+  env_->prefetch_counter_.Reset();
+  for (int i = 0; i < N; i++) {
+    ASSERT_EQ(Key(i), Get(Key(i)));
+  }
+  ASSERT_EQ(env_->random_read_counter_.Read(), N);
+  ASSERT_EQ(env_->prefetch_counter_.Read(), N);
+
+  env_->prefetch_counter_.Reset();
+  Iterator* iter = db_->NewIterator(ReadOptions());
+  int count = 0;
+  for (iter->SeekToFirst(); iter->Valid(); iter->Next()) {
+    count++;
+  }
+  delete iter;
+  ASSERT_EQ(count, N);
+  ASSERT_EQ(env_->prefetch_counter_.Read(), 0);
+
+  Close();
+  delete options.block_cache;
 }
 
 TEST(DBTest, BloomFilter) {
